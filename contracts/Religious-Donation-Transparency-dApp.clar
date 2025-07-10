@@ -135,3 +135,304 @@
         result
     )
 )
+(define-map milestones
+    uint
+    {
+        organization: principal,
+        title: (string-ascii 100),
+        target-amount: uint,
+        current-amount: uint,
+        deadline: uint,
+        active: bool,
+        completed: bool,
+    }
+)
+
+(define-data-var milestone-counter uint u0)
+
+(define-public (create-milestone
+        (title (string-ascii 100))
+        (target-amount uint)
+        (deadline uint)
+    )
+    (let (
+            (caller tx-sender)
+            (new-id (+ (var-get milestone-counter) u1))
+            (current-block burn-block-height)
+        )
+        (asserts! (> target-amount u0) err-invalid-amount)
+        (asserts! (> deadline current-block) err-invalid-amount)
+        (asserts! (is-some (map-get? religious-organizations caller))
+            err-not-found
+        )
+        (var-set milestone-counter new-id)
+        (ok (map-set milestones new-id {
+            organization: caller,
+            title: title,
+            target-amount: target-amount,
+            current-amount: u0,
+            deadline: deadline,
+            active: true,
+            completed: false,
+        }))
+    )
+)
+
+(define-public (donate-to-milestone
+        (milestone-id uint)
+        (amount uint)
+        (purpose (string-ascii 100))
+    )
+    (let (
+            (donor tx-sender)
+            (current-block burn-block-height)
+        )
+        (asserts! (> amount u0) err-invalid-amount)
+        (match (map-get? milestones milestone-id)
+            milestone (begin
+                (asserts! (get active milestone) err-unauthorized)
+                (asserts! (< current-block (get deadline milestone))
+                    err-unauthorized
+                )
+                (let (
+                        (recipient (get organization milestone))
+                        (new-current (+ (get current-amount milestone) amount))
+                        (is-completed (>= new-current (get target-amount milestone)))
+                    )
+                    (try! (stx-transfer? amount donor recipient))
+                    (try! (make-donation recipient amount purpose))
+                    (ok (map-set milestones milestone-id
+                        (merge milestone {
+                            current-amount: new-current,
+                            completed: is-completed,
+                        })
+                    ))
+                )
+            )
+            err-not-found
+        )
+    )
+)
+
+(define-public (deactivate-milestone (milestone-id uint))
+    (match (map-get? milestones milestone-id)
+        milestone (begin
+            (asserts! (is-eq tx-sender (get organization milestone))
+                err-unauthorized
+            )
+            (ok (map-set milestones milestone-id (merge milestone { active: false })))
+        )
+        err-not-found
+    )
+)
+
+(define-read-only (get-milestone-details (milestone-id uint))
+    (match (map-get? milestones milestone-id)
+        milestone (ok milestone)
+        err-not-found
+    )
+)
+
+(define-read-only (get-milestone-progress (milestone-id uint))
+    (match (map-get? milestones milestone-id)
+        milestone (ok {
+            progress-percentage: (/ (* (get current-amount milestone) u100)
+                (get target-amount milestone)
+            ),
+            remaining-amount: (- (get target-amount milestone) (get current-amount milestone)),
+            is-completed: (get completed milestone),
+        })
+        err-not-found
+    )
+)
+(define-map donor-profiles
+    principal
+    {
+        total-donated: uint,
+        donation-count: uint,
+        reputation-score: uint,
+        first-donation-block: uint,
+        last-donation-block: uint,
+        favorite-category: (string-ascii 20),
+    }
+)
+
+(define-map donor-achievements
+    {
+        donor: principal,
+        achievement-type: (string-ascii 30),
+    }
+    {
+        earned-at-block: uint,
+        milestone-value: uint,
+    }
+)
+
+(define-private (update-donor-profile
+        (donor principal)
+        (amount uint)
+        (recipient-category (string-ascii 20))
+    )
+    (let ((current-block burn-block-height))
+        (match (map-get? donor-profiles donor)
+            profile (let (
+                    (new-total (+ (get total-donated profile) amount))
+                    (new-count (+ (get donation-count profile) u1))
+                    (new-score (calculate-reputation-score new-total new-count))
+                )
+                (begin
+                    (map-set donor-profiles donor
+                        (merge profile {
+                            total-donated: new-total,
+                            donation-count: new-count,
+                            reputation-score: new-score,
+                            last-donation-block: current-block,
+                            favorite-category: recipient-category,
+                        })
+                    )
+                    (check-and-award-achievements donor new-total new-count)
+                    (ok true)
+                )
+            )
+            (begin
+                (map-set donor-profiles donor {
+                    total-donated: amount,
+                    donation-count: u1,
+                    reputation-score: u10,
+                    first-donation-block: current-block,
+                    last-donation-block: current-block,
+                    favorite-category: recipient-category,
+                })
+                (check-and-award-achievements donor amount u1)
+                (ok true)
+            )
+        )
+    )
+)
+
+(define-private (calculate-reputation-score
+        (total-donated uint)
+        (donation-count uint)
+    )
+    (let (
+            (base-score (* donation-count u10))
+            (amount-bonus (/ total-donated u1000000))
+        )
+        (+ base-score amount-bonus)
+    )
+)
+
+(define-private (check-and-award-achievements
+        (donor principal)
+        (total-donated uint)
+        (donation-count uint)
+    )
+    (let ((current-block burn-block-height))
+        (begin
+            (if (and (>= donation-count u10) (is-none (map-get? donor-achievements {
+                    donor: donor,
+                    achievement-type: "frequent-donor",
+                })))
+                (map-set donor-achievements {
+                    donor: donor,
+                    achievement-type: "frequent-donor",
+                } {
+                    earned-at-block: current-block,
+                    milestone-value: donation-count,
+                })
+                true
+            )
+            (if (and (>= total-donated u10000000) (is-none (map-get? donor-achievements {
+                    donor: donor,
+                    achievement-type: "generous-giver",
+                })))
+                (map-set donor-achievements {
+                    donor: donor,
+                    achievement-type: "generous-giver",
+                } {
+                    earned-at-block: current-block,
+                    milestone-value: total-donated,
+                })
+                true
+            )
+            true
+        )
+    )
+)
+
+(define-public (enhanced-make-donation
+        (recipient principal)
+        (amount uint)
+        (purpose (string-ascii 100))
+    )
+    (let (
+            (donor tx-sender)
+            (current-block burn-block-height)
+            (new-id (+ (var-get donation-counter) u1))
+        )
+        (asserts! (> amount u0) err-invalid-amount)
+        (match (map-get? religious-organizations recipient)
+            org (begin
+                (try! (stx-transfer? amount donor recipient))
+                (var-set donation-counter new-id)
+                (var-set total-donations (+ (var-get total-donations) amount))
+                (map-set donations new-id {
+                    donor: donor,
+                    recipient: recipient,
+                    amount: amount,
+                    timestamp: current-block,
+                    purpose: purpose,
+                })
+                (map-set religious-organizations recipient
+                    (merge org { total-received: (+ amount (get total-received org)) })
+                )
+                (unwrap-panic (update-donor-profile donor amount (get category org)))
+                (ok new-id)
+            )
+            err-not-found
+        )
+    )
+)
+
+(define-read-only (get-donor-profile (donor principal))
+    (match (map-get? donor-profiles donor)
+        profile (ok profile)
+        err-not-found
+    )
+)
+
+(define-read-only (get-donor-achievement
+        (donor principal)
+        (achievement-type (string-ascii 30))
+    )
+    (match (map-get? donor-achievements {
+        donor: donor,
+        achievement-type: achievement-type,
+    })
+        achievement (ok achievement)
+        err-not-found
+    )
+)
+
+(define-read-only (get-donor-rank (donor principal))
+    (match (map-get? donor-profiles donor)
+        profile (ok {
+            reputation-score: (get reputation-score profile),
+            rank-title: (get-rank-title (get reputation-score profile)),
+        })
+        err-not-found
+    )
+)
+
+(define-private (get-rank-title (score uint))
+    (if (>= score u1000)
+        "Champion Donor"
+        (if (>= score u500)
+            "Distinguished Donor"
+            (if (>= score u100)
+                "Active Donor"
+                "New Donor"
+            )
+        )
+    )
+)
