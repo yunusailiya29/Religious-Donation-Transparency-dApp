@@ -436,3 +436,132 @@
         )
     )
 )
+
+(define-map recurring-donations
+    uint
+    {
+        donor: principal,
+        recipient: principal,
+        amount: uint,
+        interval-blocks: uint,
+        purpose: (string-ascii 100),
+        created-at: uint,
+        last-executed: uint,
+        next-due: uint,
+        active: bool,
+        total-executed: uint,
+    }
+)
+
+(define-data-var recurring-donation-counter uint u0)
+
+(define-public (create-recurring-donation
+        (recipient principal)
+        (amount uint)
+        (interval-blocks uint)
+        (purpose (string-ascii 100))
+    )
+    (let (
+            (donor tx-sender)
+            (current-block burn-block-height)
+            (new-id (+ (var-get recurring-donation-counter) u1))
+        )
+        (asserts! (> amount u0) err-invalid-amount)
+        (asserts! (> interval-blocks u0) err-invalid-amount)
+        (asserts! (is-some (map-get? religious-organizations recipient))
+            err-not-found
+        )
+        (var-set recurring-donation-counter new-id)
+        (ok (map-set recurring-donations new-id {
+            donor: donor,
+            recipient: recipient,
+            amount: amount,
+            interval-blocks: interval-blocks,
+            purpose: purpose,
+            created-at: current-block,
+            last-executed: u0,
+            next-due: (+ current-block interval-blocks),
+            active: true,
+            total-executed: u0,
+        }))
+    )
+)
+
+(define-public (execute-recurring-donation (recurring-id uint))
+    (match (map-get? recurring-donations recurring-id)
+        recurring (let (
+                (current-block burn-block-height)
+                (donor (get donor recurring))
+                (recipient (get recipient recurring))
+                (amount (get amount recurring))
+                (purpose (get purpose recurring))
+            )
+            (asserts! (get active recurring) err-unauthorized)
+            (asserts! (>= current-block (get next-due recurring))
+                err-unauthorized
+            )
+            (try! (stx-transfer? amount donor recipient))
+            (let ((donation-id (unwrap-panic (enhanced-make-donation recipient amount purpose))))
+                (ok (map-set recurring-donations recurring-id
+                    (merge recurring {
+                        last-executed: current-block,
+                        next-due: (+ current-block (get interval-blocks recurring)),
+                        total-executed: (+ (get total-executed recurring) u1),
+                    })
+                ))
+            )
+        )
+        err-not-found
+    )
+)
+
+(define-public (cancel-recurring-donation (recurring-id uint))
+    (match (map-get? recurring-donations recurring-id)
+        recurring (begin
+            (asserts! (is-eq tx-sender (get donor recurring)) err-unauthorized)
+            (ok (map-set recurring-donations recurring-id
+                (merge recurring { active: false })
+            ))
+        )
+        err-not-found
+    )
+)
+
+(define-public (update-recurring-donation-amount
+        (recurring-id uint)
+        (new-amount uint)
+    )
+    (match (map-get? recurring-donations recurring-id)
+        recurring (begin
+            (asserts! (is-eq tx-sender (get donor recurring)) err-unauthorized)
+            (asserts! (> new-amount u0) err-invalid-amount)
+            (ok (map-set recurring-donations recurring-id
+                (merge recurring { amount: new-amount })
+            ))
+        )
+        err-not-found
+    )
+)
+
+(define-read-only (get-recurring-donation-details (recurring-id uint))
+    (match (map-get? recurring-donations recurring-id)
+        recurring (ok recurring)
+        err-not-found
+    )
+)
+
+(define-read-only (get-recurring-donation-status (recurring-id uint))
+    (match (map-get? recurring-donations recurring-id)
+        recurring (ok {
+            is-due: (>= burn-block-height (get next-due recurring)),
+            blocks-until-due: (if (>= burn-block-height (get next-due recurring))
+                u0
+                (- (get next-due recurring) burn-block-height)
+            ),
+            total-executed: (get total-executed recurring),
+            total-donated: (* (get amount recurring) (get total-executed recurring)),
+            active: (get active recurring),
+        })
+        err-not-found
+    )
+)
