@@ -565,3 +565,173 @@
         err-not-found
     )
 )
+
+(define-map matching-campaigns
+    uint
+    {
+        sponsor: principal,
+        target-organization: principal,
+        match-ratio: uint,
+        max-match-amount: uint,
+        current-matched: uint,
+        deadline: uint,
+        active: bool,
+        total-donations-matched: uint,
+    }
+)
+
+(define-data-var matching-campaign-counter uint u0)
+
+(define-public (create-matching-campaign
+        (target-organization principal)
+        (match-ratio uint)
+        (max-match-amount uint)
+        (deadline uint)
+    )
+    (let (
+            (sponsor tx-sender)
+            (current-block burn-block-height)
+            (new-id (+ (var-get matching-campaign-counter) u1))
+        )
+        (asserts! (> match-ratio u0) err-invalid-amount)
+        (asserts! (<= match-ratio u200) err-invalid-amount)
+        (asserts! (> max-match-amount u0) err-invalid-amount)
+        (asserts! (> deadline current-block) err-invalid-amount)
+        (asserts!
+            (is-some (map-get? religious-organizations target-organization))
+            err-not-found
+        )
+        (try! (stx-transfer? max-match-amount sponsor (as-contract tx-sender)))
+        (var-set matching-campaign-counter new-id)
+        (ok (map-set matching-campaigns new-id {
+            sponsor: sponsor,
+            target-organization: target-organization,
+            match-ratio: match-ratio,
+            max-match-amount: max-match-amount,
+            current-matched: u0,
+            deadline: deadline,
+            active: true,
+            total-donations-matched: u0,
+        }))
+    )
+)
+
+(define-public (donate-with-matching
+        (recipient principal)
+        (amount uint)
+        (purpose (string-ascii 100))
+        (campaign-id uint)
+    )
+    (let (
+            (donor tx-sender)
+            (current-block burn-block-height)
+        )
+        (asserts! (> amount u0) err-invalid-amount)
+        (match (map-get? matching-campaigns campaign-id)
+            campaign (begin
+                (asserts! (get active campaign) err-unauthorized)
+                (asserts! (< current-block (get deadline campaign))
+                    err-unauthorized
+                )
+                (asserts! (is-eq recipient (get target-organization campaign))
+                    err-unauthorized
+                )
+                (let (
+                        (match-amount (/ (* amount (get match-ratio campaign)) u100))
+                        (available-match (- (get max-match-amount campaign)
+                            (get current-matched campaign)
+                        ))
+                        (actual-match (if (<= match-amount available-match)
+                            match-amount
+                            available-match
+                        ))
+                        (new-matched (+ (get current-matched campaign) actual-match))
+                    )
+                    (try! (enhanced-make-donation recipient amount purpose))
+                    (if (> actual-match u0)
+                        (try! (as-contract (stx-transfer? actual-match tx-sender recipient)))
+                        true
+                    )
+                    (map-set matching-campaigns campaign-id
+                        (merge campaign {
+                            current-matched: new-matched,
+                            total-donations-matched: (+ (get total-donations-matched campaign) u1),
+                        })
+                    )
+                    (ok {
+                        donation-id: u0,
+                        matched-amount: actual-match,
+                        total-impact: (+ amount actual-match),
+                    })
+                )
+            )
+            err-not-found
+        )
+    )
+)
+
+(define-public (end-matching-campaign (campaign-id uint))
+    (match (map-get? matching-campaigns campaign-id)
+        campaign (begin
+            (asserts! (is-eq tx-sender (get sponsor campaign)) err-unauthorized)
+            (let ((remaining-funds (- (get max-match-amount campaign) (get current-matched campaign))))
+                (if (> remaining-funds u0)
+                    (try! (as-contract (stx-transfer? remaining-funds tx-sender
+                        (get sponsor campaign)
+                    )))
+                    true
+                )
+                (ok (map-set matching-campaigns campaign-id
+                    (merge campaign { active: false })
+                ))
+            )
+        )
+        err-not-found
+    )
+)
+
+(define-read-only (get-matching-campaign-details (campaign-id uint))
+    (match (map-get? matching-campaigns campaign-id)
+        campaign (ok campaign)
+        err-not-found
+    )
+)
+
+(define-read-only (get-matching-campaign-status (campaign-id uint))
+    (match (map-get? matching-campaigns campaign-id)
+        campaign (ok {
+            remaining-match: (- (get max-match-amount campaign) (get current-matched campaign)),
+            match-percentage-used: (/ (* (get current-matched campaign) u100)
+                (get max-match-amount campaign)
+            ),
+            is-expired: (>= burn-block-height (get deadline campaign)),
+            donations-matched: (get total-donations-matched campaign),
+            active: (get active campaign),
+        })
+        err-not-found
+    )
+)
+
+(define-read-only (calculate-match-preview
+        (amount uint)
+        (campaign-id uint)
+    )
+    (match (map-get? matching-campaigns campaign-id)
+        campaign (let (
+                (match-amount (/ (* amount (get match-ratio campaign)) u100))
+                (available-match (- (get max-match-amount campaign) (get current-matched campaign)))
+                (actual-match (if (<= match-amount available-match)
+                    match-amount
+                    available-match
+                ))
+            )
+            (ok {
+                original-donation: amount,
+                matched-amount: actual-match,
+                total-impact: (+ amount actual-match),
+                match-ratio-used: (get match-ratio campaign),
+            })
+        )
+        err-not-found
+    )
+)
