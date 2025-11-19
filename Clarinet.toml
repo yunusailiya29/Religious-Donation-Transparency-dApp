@@ -1,0 +1,21 @@
+[project]
+name = 'Religious-Donation-Transparency-dApp'
+description = 'A transparent religious donation dApp with comprehensive analytics dashboard'
+authors = ['yunusailiya29']
+telemetry = true
+cache_dir = './.cache'
+requirements = []
+
+[contracts.Religious-Donation-Transparency-dApp]
+path = 'contracts/Religious-Donation-Transparency-dApp.clar'
+clarity_version = 3
+epoch = 3.1
+
+[repl.analysis]
+passes = ['check_checker']
+
+[repl.analysis.check_checker]
+strict = false
+trusted_sender = false
+trusted_caller = false
+callee_filter = false
